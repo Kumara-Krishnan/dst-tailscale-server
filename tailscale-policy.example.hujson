@@ -1,0 +1,28 @@
+// Parts to merge into your tailnet policy file (Tailscale admin console → Access controls).
+// Do this BEFORE ./setup.sh signs the node in, or the tag is refused.
+//
+// The default policy has {"src": ["*"], "dst": ["*"], "ip": ["*"]}, which would let the game
+// node reach your other devices. Replace that rule with the grants below.
+{
+	"tagOwners": {
+		// Don't Starve Together server node.
+		"tag:dst": ["autogroup:admin"],
+	},
+
+	"grants": [
+		// Your own (untagged) devices reach each other, as with the default policy.
+		{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]},
+		// Your devices can use exit nodes, as with the default policy.
+		{"src": ["autogroup:member"], "dst": ["autogroup:internet"], "ip": ["*"]},
+
+		// Game server: you and friends it is shared with, game ports only
+		// (10999 = Forest/Master, 11000 = Caves). Nothing lets tag:dst connect out.
+		{"src": ["autogroup:member", "autogroup:shared"], "dst": ["tag:dst"], "ip": ["udp:10999", "udp:11000"]},
+	],
+
+	// Optional: fail the save if the game node could reach one of your machines.
+	// Replace 100.x.y.z with that machine's Tailscale IP.
+	// "tests": [
+	// 	{"src": "tag:dst", "deny": ["100.x.y.z:22", "100.x.y.z:443"]},
+	// ],
+}

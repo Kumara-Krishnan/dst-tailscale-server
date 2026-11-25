@@ -1,0 +1,8 @@
+# Runtime state: game install, worlds, Klei token, Tailscale node key, backups.
+data/
+backups/
+.env
+*.tar.gz
+cluster_token.txt
+.DS_Store
+.dst-local

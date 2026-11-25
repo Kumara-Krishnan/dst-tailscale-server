@@ -1,0 +1,27 @@
+[GAMEPLAY]
+game_mode = survival
+max_players = __MAX_PLAYERS__
+pvp = false
+pause_when_empty = true
+
+[NETWORK]
+cluster_name = __NAME__
+cluster_description = __DESCRIPTION__
+cluster_password = __PASSWORD__
+cluster_intention = cooperative
+cluster_language = en
+lan_only_cluster = false
+offline_cluster = false
+tick_rate = 15
+whitelist_slots = 0
+
+[MISC]
+console_enabled = true
+max_snapshots = 10
+
+[SHARD]
+shard_enabled = true
+bind_ip = 127.0.0.1
+master_ip = 127.0.0.1
+master_port = 10888
+cluster_key = __CLUSTER_KEY__

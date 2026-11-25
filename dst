@@ -1,0 +1,51 @@
+#!/bin/bash
+# Manage the Don't Starve Together server from your computer (over SSH; see README).
+#   ./dst status            containers, Tailscale node, Klei listing, connected players
+#   ./dst start | stop      start / save-and-stop the game (Tailscale + firewall keep running)
+#   ./dst restart           save, stop and start again (also installs DST updates)
+#   ./dst update            same as restart: the game and mods update on every start
+#   ./dst logs [Caves]      follow the Master (or Caves) log; Ctrl-C to quit
+#   ./dst console 'c_cmd()' run a console command on Master, e.g. c_announce("hi")
+#   ./dst players           list connected players
+#   ./dst backup            make a backup now and copy it to ~/Backups/dst on this computer
+#   ./dst backups           list backups on the server
+#
+# Settings: DST_HOST = SSH host of the server (required),
+#           DST_DIR  = folder of this repo on that host (default ~/services/dst).
+# Set them in the environment, or put them in a file named .dst-local next to this script
+# (ignored by git), e.g.:  DST_HOST=my-server
+set -euo pipefail
+[ -f "$(dirname "$0")/.dst-local" ] && . "$(dirname "$0")/.dst-local"
+HOST="${DST_HOST:?set DST_HOST to the SSH host of the server (or put DST_HOST=... in .dst-local)}"
+DIR="${DST_DIR:-~/services/dst}"
+LOG="$DIR/data/saves/DoNotStarveTogether/Cluster_1"
+
+console() { # $1 = shard, rest = command
+  local shard="$1"; shift
+  printf '%s\n' "$*" | ssh "$HOST" "timeout 5 docker exec -i dst sh -c 'cat > /tmp/$shard.console'"
+}
+
+case "${1:-status}" in
+  status)
+    ssh "$HOST" "cd $DIR && docker compose ps --format 'table {{.Name}}\t{{.Status}}'
+      echo; docker exec dst-ts tailscale status --self --peers=false 2>/dev/null | head -1
+      echo; grep -hE 'Server registered|is now connected' $LOG/Master/server_log.txt | tail -2
+      grep -hE 'joined the game|left the game' $LOG/Master/server_chat_log.txt 2>/dev/null | tail -5 || true"
+    ;;
+  start)   ssh "$HOST" "cd $DIR && docker compose up -d" ;;
+  stop)    ssh "$HOST" "cd $DIR && docker compose stop dst" ;;
+  restart|update) ssh "$HOST" "cd $DIR && docker compose restart dst" ;;
+  logs)    ssh -t "$HOST" "tail -n 50 -F $LOG/${2:-Master}/server_log.txt" ;;
+  console) shift; console Master "$*"; echo "sent; see: ./dst logs" ;;
+  players)
+    console Master 'c_listallplayers()'; sleep 2
+    ssh "$HOST" "tail -n 20 $LOG/Master/server_log.txt | grep -E '\]: \[[0-9]+\] \((KU|OU)_' || echo 'no players online'"
+    ;;
+  backup)
+    out=$(ssh "$HOST" "$DIR/backup.sh"); echo "$out"
+    f=$(echo "$out" | sed -n 's/^backup: \([^ ]*\).*/\1/p')
+    mkdir -p ~/Backups/dst && scp -q "$HOST:$DIR/$f" ~/Backups/dst/ && echo "copied to ~/Backups/dst/$(basename "$f")"
+    ;;
+  backups) ssh "$HOST" "ls -lht $DIR/backups | head -20" ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
+esac

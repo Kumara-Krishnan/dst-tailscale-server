@@ -1,0 +1,89 @@
+# Don't Starve Together, reachable only through a dedicated Tailscale node ("dst").
+#   dst-fw : host-network firewall keeper; blocks the DST network from the LAN and from the host itself.
+#   dst-net: owns the network namespace and does nothing else, so it never needs restarting.
+#            ts and dst both join it; if either restarts, the other keeps its network.
+#   ts     : Tailscale node tagged tag:dst, shared with friends.
+#   dst    : the game (Master + Caves), no capabilities, read-only root.
+#   watchdog.sh (host cron) starts anything Docker gave up on at boot.
+name: dst
+
+networks:
+  dst_net:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${DST_V4NET:-172.30.57.0/24}
+        - subnet: ${DST_V6NET:-fd00:d57::/64}
+
+services:
+  dst-fw:
+    build: { context: ., dockerfile: Dockerfile.fw }
+    image: local/dst-fw:1
+    container_name: dst-fw
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    environment:
+      DST_V4NET: ${DST_V4NET:-172.30.57.0/24}
+      DST_V6NET: ${DST_V6NET:-fd00:d57::/64}
+      LAN_IF: ${LAN_IF:?set LAN_IF in .env (run ./setup.sh)}
+    restart: unless-stopped
+
+  dst-net:
+    image: alpine:3.22
+    container_name: dst-net
+    hostname: ${TS_HOSTNAME:-dst}
+    command: [sleep, infinity]
+    init: true
+    depends_on: [dst-fw]
+    networks: [dst_net]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+
+  ts:
+    image: tailscale/tailscale:v1.104.7
+    container_name: dst-ts
+    depends_on: [dst-net]
+    network_mode: service:dst-net
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: [/dev/net/tun:/dev/net/tun]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-dst}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "false"
+      TS_AUTH_ONCE: "true"
+      TS_EXTRA_ARGS: --advertise-tags=${TS_TAG:-tag:dst}
+      TS_TAILSCALED_EXTRA_ARGS: --port=41641
+      TS_DEBUG_FIREWALL_MODE: nftables # host kernel has no legacy iptables tables
+    volumes:
+      - ./data/tailscale:/var/lib/tailscale
+    restart: unless-stopped
+
+  dst:
+    build: { context: . }
+    image: local/dst-server:1
+    container_name: dst
+    depends_on: [dst-net, ts]
+    network_mode: service:dst-net
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 6g
+    pids_limit: 512
+    stop_grace_period: 90s
+    volumes:
+      - ./data/game:/dst/game
+      - ./data/saves:/dst/saves
+      - ./data/ugc:/dst/ugc
+      - ./data/steamcmd:/opt/steamcmd
+      - ./data/steam:/home/ubuntu/Steam
+      - ./config:/dst/config:ro
+    restart: unless-stopped
