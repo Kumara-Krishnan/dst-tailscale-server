@@ -97,6 +97,21 @@ and `backups`. `./dst console 'c_announce("hello")'` runs a console command.
 `DST_DIR` defaults to `~/services/dst`.
 `./dst backup` also copies the backup to `~/Backups/dst`.
 
+## Join and leave notifications (optional)
+
+`notify.py` posts a Telegram message when someone joins or leaves, so friends can see when someone is online and hop in:
+
+```
+🟢 Alice joined - 2 online: Bob, Alice
+🔴 Bob left - 1 online: Alice
+```
+
+1. Create a bot with @BotFather and add it to your group (or to a channel, as an admin allowed to post).
+2. `cp notify.env.example notify.env` and fill in `TG_BOT_TOKEN` and `TG_CHAT_ID`. The comments in the file say how to find the chat id. **Never commit `notify.env`**; it is gitignored.
+3. `./install-notify.sh` installs and starts it as the systemd user service `dst-notify` (it also creates `notify.env` for you if missing).
+
+It reads the game's log from the host, so the bot token never enters the game container. Until `notify.env` has both values it only logs what it would send. "Left" messages are held back 45 s so a quick reconnect posts nothing. Only display names are posted, never IPs, Steam IDs or the server password. Logs: `journalctl --user -u dst-notify -f`.
+
 ## Files
 
 | Path | What |
@@ -107,6 +122,8 @@ and `backups`. `./dst console 'c_announce("hello")'` runs a console command.
 | `fw.sh` | Host firewall keeper. |
 | `backup.sh` | Save and back up the world; keeps the newest 14 in `backups/`. |
 | `watchdog.sh` | Run from cron every minute; restarts containers that Docker gave up on or that lost their network. Logs to `backups/watchdog.log`. |
+| `notify.py`, `notify.env.example`, `install-notify.sh` | Optional Telegram "joined / left" notifier and its installer (see below). `notify.env` holds your bot token and is gitignored. |
+| `templates/*/worldgenoverride.lua` | Per-shard world settings. The file **must** be named `worldgenoverride.lua`; DST silently ignores other names. |
 | `templates/` | Default `cluster.ini`, shard `server.ini`, world presets and mod lists for a new world. |
 | `config/dedicated_server_mods_setup.lua` | Workshop mods to download. |
 | `.env` (made by setup) | Interface, Docker subnets, Tailscale name/tag. |

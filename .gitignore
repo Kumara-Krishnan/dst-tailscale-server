@@ -6,3 +6,6 @@ backups/
 cluster_token.txt
 .DS_Store
 .dst-local
+notify.env
+__pycache__/
+*.save

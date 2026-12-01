@@ -1,0 +1,12 @@
+[Unit]
+Description=DST join/leave notifier (posts to Telegram)
+
+[Service]
+ExecStart=__PYTHON__ -I __DIR__/notify.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
