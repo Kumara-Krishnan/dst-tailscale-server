@@ -9,3 +9,4 @@ cluster_token.txt
 notify.env
 __pycache__/
 *.save
+digest_state.json

@@ -7,6 +7,9 @@ posts one short message per event, e.g.
     🟢 Alice joined - 2 online: Bob, Alice
     🔴 Bob left - 1 online: Alice
 
+When the last player leaves it also posts a summary of what changed in the world since the previous
+summary (see digest.py). Set DIGEST=0 in notify.env to turn that off.
+
 Only the player's display name is posted: never IPs, Steam IDs or the server password.
 
 Until notify.env holds a bot token and chat id it only prints what it would send (dry run), so it is
@@ -17,6 +20,7 @@ safe to leave running. notify.env is re-read for every message; no restart neede
 """
 import argparse
 import datetime
+import importlib.util
 import os
 import re
 import subprocess
@@ -35,6 +39,9 @@ LEAVE_DELAY = 45  # seconds a "left" message is held back; a quick rejoin inside
 # Join/leave announcements are cluster-wide and logged by both shards: read Master only.
 EVENT = re.compile(r"^\[Master\] \[[\d:]+\]: \[(Join|Leave) Announcement\] (.+?)\s*$")
 RESTART = re.compile(r"^\[Master\] \[[\d:]+\]: Starting Up\s*$")
+# Deaths are announced by the shard they happen in; "Spawn request" tells which character a name plays.
+DEATH = re.compile(r"^\[(?:Master|Caves)\] \[([\d:]+)\]: \[(Death|Resurrect) Announcement\] (.+?)\s*$")
+SPAWN = re.compile(r"^\[Master\] \[[\d:]+\]: Spawn request: (\w+) from (.+?)\s*$")
 
 
 def log(msg):
@@ -55,13 +62,35 @@ def read_env():
     return cfg
 
 
+def load_digest():
+    """digest.py, loaded by path (this script runs with -I, so sibling imports would not work).
+    A broken digest must never take the join/leave notifications down with it."""
+    try:
+        spec = importlib.util.spec_from_file_location("dst_digest", os.path.join(HERE, "digest.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception as e:
+        log(f"digest disabled: {type(e).__name__}: {e}")
+        return None
+
+
+def log_seconds(clock):
+    h, m, s = (int(p) for p in clock.split(":"))
+    return h * 3600 + m * 60 + s
+
+
 class Notifier:
-    def __init__(self, dry_run=False, leave_delay=LEAVE_DELAY):
+    def __init__(self, dry_run=False, leave_delay=LEAVE_DELAY, digest=None):
         self.dry_run = dry_run
         self.leave_delay = leave_delay
+        self.digest = digest
         self.lock = threading.Lock()
         self.online = []   # display names, in join order
         self.pending = {}  # name -> Timer for a "left" message still being held back
+        self.session = None  # since the first player joined: start time, who played, deaths
+        self.chars = {}    # character prefab -> display name, from "Spawn request" lines
+        self.workers = []  # digest threads, so a replay can wait for them
 
     # -- reading the log ----------------------------------------------------------------------
     def handle(self, line, quiet=False):
@@ -72,6 +101,26 @@ class Notifier:
         m = EVENT.match(line)
         if m:
             (self.join if m.group(1) == "Join" else self.leave)(m.group(2), quiet)
+            return
+        m = SPAWN.match(line)
+        if m:
+            self.chars[m.group(1)] = m.group(2)
+            if self.digest is not None and not self.dry_run:
+                self.digest.remember_names({m.group(1): m.group(2)})
+            return
+        m = DEATH.match(line)
+        if m:
+            self.note(m.group(2), m.group(3), log_seconds(m.group(1)))
+
+    def note(self, kind, text, clock):
+        """Remember a death or resurrection for the session summary."""
+        with self.lock:
+            if self.session is None:
+                return
+            for _, k, t, c in self.session["deaths"]:  # both shards may log the same announcement
+                if (k, t) == (kind, text) and abs(c - clock) <= 5:
+                    return
+            self.session["deaths"].append((time.time(), kind, text, clock))
 
     def roster(self):  # call with the lock held
         if not self.online:
@@ -86,10 +135,17 @@ class Notifier:
                 return
             if name in self.online:
                 return
+            first = not self.online
             self.online.append(name)
+            if first:
+                self.session = {"start": time.time(), "players": [], "deaths": []}
+            if self.session is not None and name not in self.session["players"]:
+                self.session["players"].append(name)
             text = f"🟢 {name} joined - {self.roster()}"
         if not quiet:
             self.send(text)
+            if first and self.digest_enabled():
+                self.spawn(self.digest.ensure_baseline, self.dry_run)
 
     def leave(self, name, quiet=False):
         with self.lock:
@@ -110,9 +166,43 @@ class Notifier:
             if name not in self.online:
                 return
             self.online.remove(name)
+            ended = self.session if not self.online else None
+            if not self.online:
+                self.session = None
             text = f"🔴 {name} left - {self.roster()}"
         if not quiet:
             self.send(text)
+            if ended is not None and self.digest_enabled():
+                self.spawn(self.post_digest, ended)
+
+    # -- the end-of-session summary -----------------------------------------------------------
+    def spawn(self, fn, *args):
+        t = threading.Thread(target=fn, args=args, daemon=True)
+        self.workers.append(t)
+        t.start()
+
+    def drain(self):
+        for t in self.workers:
+            t.join(timeout=90)
+
+    def digest_enabled(self):
+        return self.digest is not None and read_env().get("DIGEST", "1").lower() not in ("0", "false", "no", "off")
+
+    def post_digest(self, session):
+        """The last player left: save the world, compare it with how it was, post what changed."""
+        cfg = read_env()
+        try:
+            text = self.digest.session_digest(
+                players=session["players"], deaths=[d[:3] for d in session["deaths"]],
+                names=dict(self.chars), started=session["start"],
+                essentials=cfg.get("ESSENTIALS"), dry_run=self.dry_run)
+        except Exception as e:
+            log(f"digest failed: {type(e).__name__}: {e}")
+            return
+        if not text:
+            log("digest: nothing changed, nothing posted")
+            return
+        self.send(text)
 
     def restart(self, quiet=False):
         """The server (re)started, so anyone still listed as online was disconnected."""
@@ -187,11 +277,28 @@ def main():
     ap.add_argument("--stdin", action="store_true", help="read log lines from stdin instead of Docker")
     ap.add_argument("--dry-run", action="store_true", help="print messages, never send them")
     ap.add_argument("--no-delay", action="store_true", help="send 'left' messages immediately")
+    ap.add_argument("--overview", action="store_true",
+                    help="post one summary of everything since Day 1 (add --dry-run to just print it), then exit")
+    ap.add_argument("--digest", action="store_true",
+                    help="with --stdin: also build the end-of-session summary from the live save files")
     args = ap.parse_args()
-    n = Notifier(dry_run=args.dry_run, leave_delay=0 if args.no_delay else LEAVE_DELAY)
+    if args.overview:
+        digest = load_digest()
+        if digest is None:
+            sys.exit("digest.py could not be loaded")
+        text = digest.overview(essentials=read_env().get("ESSENTIALS"))
+        if text:
+            Notifier(dry_run=args.dry_run).send(text)
+        else:
+            log("no world snapshot found, nothing to post")
+        return
+    # A replay (--stdin) must not summarise the live world unless asked to.
+    digest = None if args.stdin and not args.digest else load_digest()
+    n = Notifier(dry_run=args.dry_run, leave_delay=0 if args.no_delay else LEAVE_DELAY, digest=digest)
     if args.stdin:
         for line in sys.stdin:
             n.handle(line.rstrip("\n"))
+        n.drain()
     else:
         follow_live(n)
 

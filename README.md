@@ -112,6 +112,25 @@ and `backups`. `./dst console 'c_announce("hello")'` runs a console command.
 
 It reads the game's log from the host, so the bot token never enters the game container. Until `notify.env` has both values it only logs what it would send. "Left" messages are held back 45 s so a quick reconnect posts nothing. Only display names are posted, never IPs, Steam IDs or the server password. Logs: `journalctl --user -u dst-notify -f`.
 
+### End-of-session summary
+
+When the last player leaves, the notifier saves the world (`c_save()`, the same console pipe `backup.sh` uses) and posts what changed since the previous summary. It posts nothing if nothing changed.
+
+```
+🌙 Session summary · Alice · 49 min
+📅 Day 6 → 11 · Autumn
+🏗 Built: Chest ×2, Crock Pot, Science Machine
+💀 Alice was killed by Hound.
+⚠️ Running low (chests + backpacks): Charcoal 0/20, Nitre 2/10, Seeds 0/10
+📦 Stocked: Log 48 (+35)
+⏰ Ahead: hounds in ~5 days, winter in 15 days
+🎒 Alice: Log ×28, Carrot ×3, Pickaxe ×2, ...
+```
+
+It reads the server's own save files on the host (no game mod). "Built" compares structures with the world as it was at the previous summary, so it doesn't say who built what; seasonal event decorations are ignored. "Running low" counts chests near the camp (science machine, crock pot, fire pit, tent) plus what players carry; world-generated loot chests don't count. Turn it off with `DIGEST=0` and tune the "low" thresholds with `ESSENTIALS=` in `notify.env`.
+
+To post one summary of everything since Day 1 (the game keeps only 10 saves, so this reads the nightly backups for the early ones): `python3 notify.py --overview` (add `--dry-run` to just print it). `python3 digest.py --from-oldest` previews a summary without posting.
+
 ## Files
 
 | Path | What |
@@ -123,6 +142,7 @@ It reads the game's log from the host, so the bot token never enters the game co
 | `backup.sh` | Save and back up the world; keeps the newest 14 in `backups/`. |
 | `watchdog.sh` | Run from cron every minute; restarts containers that Docker gave up on or that lost their network. Logs to `backups/watchdog.log`. |
 | `notify.py`, `notify.env.example`, `install-notify.sh` | Optional Telegram "joined / left" notifier and its installer (see below). `notify.env` holds your bot token and is gitignored. |
+| `digest.py` | The notifier's end-of-session world summary. Writes `digest_state.json` (gitignored) to remember how the world looked. |
 | `templates/*/worldgenoverride.lua` | Per-shard world settings. The file **must** be named `worldgenoverride.lua`; DST silently ignores other names. |
 | `templates/` | Default `cluster.ini`, shard `server.ini`, world presets and mod lists for a new world. |
 | `config/dedicated_server_mods_setup.lua` | Workshop mods to download. |
